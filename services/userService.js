@@ -1,11 +1,10 @@
-const HospitalStaff = require('../models/hospitalStaff');
-const Patient = require('../models/patient');
-const User = require('../models/user');
+const { HospitalStaff, Patient, User } = require('../models/index');
+
 exports.getUser = async (id) => {
     const user = await User.findByPk(id, {
         include: [
-            { model: Patient },
-            { model: HospitalStaff }
+            { model: Patient, as: 'patientProfile' },
+            { model: HospitalStaff, as: 'hospitalStaffProfile' }
         ]
     });
 

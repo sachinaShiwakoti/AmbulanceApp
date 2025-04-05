@@ -14,11 +14,6 @@
 
 const sequelize = require("../utils/database");
 const DataTypes = require("sequelize");
-const Patient = require("./patient");
-const User = require("./user");
-const Hospital = require("./hospital");
-const Ambulance = require("./ambulance");
-
 
 const AmbulanceRequest = sequelize.define('ambulance_request', {
     id: {
@@ -29,11 +24,7 @@ const AmbulanceRequest = sequelize.define('ambulance_request', {
     },
     patient_id: {
         type: DataTypes.INTEGER,
-        allowNull: false,
-        references: {
-            model: Patient,
-            key: 'id'
-        }
+        allowNull: false
     },
     pickup_location_lat: {
         type: DataTypes.DECIMAL(10, 8),
@@ -45,19 +36,11 @@ const AmbulanceRequest = sequelize.define('ambulance_request', {
     },
     hospital_id: {
         type: DataTypes.INTEGER,
-        allowNull: true,
-        references: {
-            model: Hospital,
-            key: 'id'
-        }
+        allowNull: true
     },
     ambulance_id: {
         type: DataTypes.INTEGER,
-        allowNull: true,
-        references: {
-            model: Ambulance,
-            key: 'id'
-        }
+        allowNull: true
     },
     request_time: {
         type: DataTypes.DATE,
@@ -77,26 +60,8 @@ const AmbulanceRequest = sequelize.define('ambulance_request', {
     },
     driver_id: {
         type: DataTypes.INTEGER,
-        allowNull: true,
-        references: {
-            model: User,
-            key: 'id'
-        }
+        allowNull: true
     }
 });
-
-AmbulanceRequest.belongsTo(User, { as: 'patient', foreignKey: 'patient_id' }); // Alias for patient
-User.hasMany(AmbulanceRequest, { as: 'patientRequests', foreignKey: 'patient_id' }); // Reverse alias
-
-AmbulanceRequest.belongsTo(User, { as: 'driver', foreignKey: 'driver_id' }); // Alias for driver
-User.hasMany(AmbulanceRequest, { as: 'driverRequests', foreignKey: 'driver_id' }); // Reverse alias
-
-AmbulanceRequest.belongsTo(Hospital, { foreignKey: 'hospital_id' });
-Hospital.hasMany(AmbulanceRequest, { foreignKey: 'hospital_id' });
-
-AmbulanceRequest.belongsTo(Ambulance, { foreignKey: 'ambulance_id' });
-Ambulance.hasMany(AmbulanceRequest, { foreignKey: 'ambulance_id' });
-
-
 
 module.exports = AmbulanceRequest;

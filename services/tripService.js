@@ -1,11 +1,8 @@
 const { Op } = require("sequelize");
 const { getIo } = require("../utils/socket"); // Import socket utility
-const AmbulanceRequest = require("../models/ambulanceRequest");
-const Trip = require("../models/trip");
-const User = require("../models/user");
+
 const hospitalService = require("./hospitalService");
-const Hospital = require('../models/hospital');
-const Ambulance = require('../models/ambulance');
+const { Ambulance, Hospital , Trip, User, AmbulanceRequest } = require('../models/index');
 
 // 🚀 Create an ambulance request
 const createRequest = async ({ patient_id, pickup_location_lat, pickup_location_long, severity, reason }) => {
@@ -283,24 +280,25 @@ const getDriverTrips = async (driverId, page = 1, limit = 10) => {
         const offset = (page - 1) * limit;
 
         const { count, rows } = await Trip.findAndCountAll({
-            
             include: [{
                 model: AmbulanceRequest,
+                as: 'request',
                 where: { driver_id: driverId },
                 include: [{
                     model: Hospital,
+                    as: 'destinationHospital',
                     attributes: ['id', 'name', 'phone', 'lat_lng']
                 }, {
                     model: User,
-                    as: 'patient',
+                    as: 'requestPatient',
                     attributes: ['id', 'name', 'phoneNumber']
                 },{
                     model: Ambulance,
-                    as: 'ambulance',
+                    as: 'assignedAmbulance',
                     attributes: ['vehicle_number']
                 },{
                     model: User,
-                    as: 'driver',
+                    as: 'requestDriver',
                     attributes: ['id', 'name', 'phoneNumber']
                 }]
             }],
@@ -309,12 +307,12 @@ const getDriverTrips = async (driverId, page = 1, limit = 10) => {
             offset: offset
         });
 
-
         const flattenedTrips = rows.map(trip => {
-            const request = trip.ambulance_request;
-            const patient = request?.patient;
-            const ambulance = request?.ambulance;
-            const driver = request?.driver;
+            const request = trip.request;
+            const patient = request?.requestPatient;
+            const ambulance = request?.assignedAmbulance;
+            const driver = request?.requestDriver;
+            const hospital = request?.destinationHospital;
 
             return {
                 trip_id: trip.id,
@@ -322,8 +320,8 @@ const getDriverTrips = async (driverId, page = 1, limit = 10) => {
                 status: trip.status,
                 created_at: trip.createdAt,
                 end_time: trip.end_time,
-                hospital_name: request.hospital.name,
-                hospital_phone: request.hospital.phone,
+                hospital_name: hospital?.name || 'Not Assigned',
+                hospital_phone: hospital?.phone || 'Not Assigned',
                 patient_name: patient?.name || 'Not Assigned',
                 patient_phone: patient?.phoneNumber || 'Not Assigned',
                 vehicle_number: ambulance?.vehicle_number || 'Not Assigned',
@@ -332,7 +330,7 @@ const getDriverTrips = async (driverId, page = 1, limit = 10) => {
                 severity: request.severity,
                 reason: request.reason,
                 pickup_location: `${request.pickup_location_lat}, ${request.pickup_location_long}`,
-                dropoff_location: request.hospital.lat_lng
+                dropoff_location: hospital?.lat_lng || 'Not Available'
             };
         });
 
@@ -345,7 +343,7 @@ const getDriverTrips = async (driverId, page = 1, limit = 10) => {
         };
     } catch (error) {
         console.error("Error fetching driver trips:", error);
-        throw new Error("Failed to fetch driver trips");
+        throw error;
     }
 };
 

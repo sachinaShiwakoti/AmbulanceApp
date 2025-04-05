@@ -151,13 +151,13 @@ exports.login = async (req, res, next) => {
             .cookie('accessToken', accessToken, {
                 httpOnly: false,
                 secure: false,
-                sameSite: 'Strict',
+                sameSite: 'Lax',
                 maxAge: ms(process.env.ACCESS_TOKEN_EXPIRES_IN)
             })
             .cookie('refreshToken', refreshToken, {
                 httpOnly: true,
                 secure: false,
-                sameSite: 'Strict',
+                sameSite: 'Lax',
                 maxAge: ms(process.env.REFRESH_TOKEN_EXPIRES_IN)
             })
             .json({
@@ -209,7 +209,7 @@ exports.refreshToken = async (req, res, next) => {
             .cookie('accessToken', accessToken, {
                 httpOnly: false,
                 secure: false,
-                sameSite: 'Strict',
+                sameSite: 'Lax',
                 maxAge: ms(process.env.ACCESS_TOKEN_EXPIRES_IN)
             })
             .json({
@@ -232,7 +232,8 @@ exports.refreshToken = async (req, res, next) => {
 exports.me = async (req, res, next) => {
     try {
         const fetchedUser = await User.findByPk(req.id, {
-            attributes: ['id', 'status', 'name', 'email', 'phoneNumber', 'role']
+            attributes: ['id', 'status', 'name', 'email', 'phoneNumber', 'role', 'profile_picture']
+
         });
         if (!fetchedUser) {
             const error = new HTTP400Error("User not found");
@@ -314,14 +315,14 @@ exports.logout = async (req, res) => {
         res.clearCookie('accessToken', {
             httpOnly: false,
             secure: false,
-            sameSite: 'Strict',
+            sameSite: 'Lax',
             path: '/'
         });
         
         res.clearCookie('refreshToken', {
             httpOnly: true,
             secure: false,
-            sameSite: 'Strict',
+            sameSite: 'Lax',
             path: '/'
         });
 

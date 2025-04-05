@@ -42,8 +42,12 @@ const User = sequelize.define('user', {
     refreshToken: {
         type: DataTypes.STRING,
         allowNull: true
-    },
+    },  
     resetToken: {
+        type: DataTypes.STRING,
+        allowNull: true
+    },
+    profile_picture: {
         type: DataTypes.STRING,
         allowNull: true
     }

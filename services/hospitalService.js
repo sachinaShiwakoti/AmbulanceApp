@@ -1,4 +1,4 @@
-const Hospital = require('../models/hospital');
+const { Hospital } = require('../models');
 
 // Get all hospitals
 const getHospitals = async () => {

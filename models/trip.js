@@ -28,7 +28,7 @@ const Trip = sequelize.define('trip', {
         }
     },
     status: {
-        type: DataTypes.ENUM('Picked Up', 'En Route', 'Arrived at Hospital', 'Completed'),
+        type: DataTypes.ENUM('Picked Up', 'En Route', 'Completed', 'Cancelled'),
         defaultValue: 'En Route'
     },
     start_time: {
@@ -56,9 +56,6 @@ const Trip = sequelize.define('trip', {
         allowNull: true
     }
 });
-
-Trip.belongsTo(AmbulanceRequest, { foreignKey: 'request_id' });
-AmbulanceRequest.hasOne(Trip, { foreignKey: 'request_id' });
 
 
 

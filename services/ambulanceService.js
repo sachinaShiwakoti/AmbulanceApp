@@ -1,6 +1,5 @@
 const { Op } = require('sequelize');
-const Ambulance = require('../models/ambulance');
-const User = require('../models/user');
+const { Ambulance, User } = require('../models');
 
 const getAvailableAmbulances = async (driverIds) => {
     const ambulances = await Ambulance.findAll({

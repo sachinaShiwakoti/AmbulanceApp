@@ -1,10 +1,7 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const sequelize = require("../utils/database");
-const User = require("../models/user");
-const Patient = require("../models/patient");
-const HospitalStaff = require("../models/hospitalStaff");
-const Hospital = require("../models/hospital");
+const { User, Patient, HospitalStaff, Hospital, Driver } = require("../models/index");
 
 const router = express.Router();
 
@@ -15,8 +12,9 @@ router.get("/", async (req, res) => {
         const users = await User.findAll({
             attributes: { exclude: ['password', 'accessToken', 'refreshToken', 'resetToken'] },
             include: [
-                { model: HospitalStaff, include: [{ model: Hospital }] },
-                { model: Patient }
+                { model: HospitalStaff, as: 'hospitalStaffProfile', include: [{ model: Hospital, as: 'hospital' }] },
+                { model: Patient, as: 'patientProfile' },
+                { model: Driver, as: 'driverProfile' }
             ]
         });
         res.status(200).json(users);
@@ -33,8 +31,9 @@ router.get("/role/:role", async (req, res) => {
         const users = await User.findAll({
             attributes: { exclude: ['password', 'accessToken', 'refreshToken', 'resetToken'] },
             include: [
-                { model: HospitalStaff, include: [{ model: Hospital }] },
-                { model: Patient }
+                { model: HospitalStaff, as: 'hospitalStaffProfile', include: [{ model: Hospital, as: 'hospital' }] },
+                { model: Patient, as: 'patientProfile' },
+                { model: Driver, as: 'driverProfile' }
             ],
             where: { role }
         });
@@ -52,8 +51,9 @@ router.get("/:id", async (req, res) => {
         const user = await User.findByPk(id, {
             attributes: { exclude: ['password', 'accessToken', 'refreshToken', 'resetToken'] },
             include: [
-                { model: HospitalStaff, include: [{ model: Hospital }] },
-                { model: Patient }
+                { model: HospitalStaff, as: 'hospitalStaffProfile', include: [{ model: Hospital, as: 'hospital' }] },
+                { model: Patient, as: 'patientProfile' },
+                { model: Driver, as: 'driverProfile' }
             ]
         });
         if (!user) {
@@ -67,7 +67,23 @@ router.get("/:id", async (req, res) => {
 });
 // Create User Route (Only for Admins to create other users)
 router.post("/", async (req, res) => {
-    const { email, password, name, role, phoneNumber, status, hospitalId, hospitalRole, medical_history, preferred_language } = req.body;
+    const { 
+        email, 
+        password, 
+        name, 
+        role, 
+        phoneNumber, 
+        status, 
+        hospitalId, 
+        hospitalRole, 
+        medical_history, 
+        preferred_language,
+        // Driver specific fields
+        vehicle_number,
+        vehicle_type,
+        license_number,
+        experience_years
+    } = req.body;
 
     const transaction = await sequelize.transaction();
 
@@ -129,6 +145,23 @@ router.post("/", async (req, res) => {
             }, { transaction });
         }
 
+        // Handle Driver role
+        if (role.toUpperCase() === 'DRIVER') {
+            if (!vehicle_number || !vehicle_type || !license_number || !experience_years) {
+                await transaction.rollback();
+                return res.status(400).json({ message: "Vehicle number, vehicle type, license number, and experience years are required for drivers!" });
+            }
+
+            // Create driver-specific information
+            await Driver.create({
+                id: user.id,
+                vehicle_number,
+                vehicle_type,
+                license_number,
+                experience_years
+            }, { transaction });
+        }
+
         await transaction.commit();
         res.status(201).json({ message: `${role} created successfully!`, user });
 
@@ -142,7 +175,23 @@ router.post("/", async (req, res) => {
 // Update User Route (Allow updates for both Hospital Staff and Patient)
 router.put("/:id", async (req, res) => {
     const { id } = req.params;
-    const { email, password, name, role, phoneNumber, status, hospitalId, hospitalRole, medical_history, preferred_language } = req.body;
+    const { 
+        email, 
+        password, 
+        name, 
+        role, 
+        phoneNumber, 
+        status, 
+        hospitalId, 
+        hospitalRole, 
+        medical_history, 
+        preferred_language,
+        // Driver specific fields
+        vehicle_number,
+        vehicle_type,
+        license_number,
+        experience_years
+    } = req.body;
 
     const transaction = await sequelize.transaction();
 
@@ -215,6 +264,33 @@ router.put("/:id", async (req, res) => {
             }
         }
 
+        // Handle Driver role update
+        if (role.toUpperCase() === 'DRIVER') {
+            if (!vehicle_number || !vehicle_type || !license_number || !experience_years) {
+                await transaction.rollback();
+                return res.status(400).json({ message: "Vehicle number, vehicle type, license number, and experience years are required for drivers!" });
+            }
+
+            // Check if driver entry exists and update it
+            const driver = await Driver.findOne({ where: { id: user.id }, transaction });
+            if (driver) {
+                driver.vehicle_number = vehicle_number;
+                driver.vehicle_type = vehicle_type;
+                driver.license_number = license_number;
+                driver.experience_years = experience_years;
+                await driver.save({ transaction });
+            } else {
+                // If driver doesn't exist, create a new entry
+                await Driver.create({
+                    id: user.id,
+                    vehicle_number,
+                    vehicle_type,
+                    license_number,
+                    experience_years
+                }, { transaction });
+            }
+        }
+
         await transaction.commit();
         res.status(200).json({ message: `User updated successfully!`, user });
 
@@ -262,8 +338,9 @@ router.get("/search", async (req, res) => {
             },
             attributes: { exclude: ['password', 'accessToken', 'refreshToken', 'resetToken'] },
             include: [
-                { model: HospitalStaff, include: [{ model: Hospital }] },
-                { model: Patient }
+                { model: HospitalStaff, as: 'hospitalStaffProfile', include: [{ model: Hospital, as: 'hospital' }] },
+                { model: Patient, as: 'patientProfile' },
+                { model: Driver, as: 'driverProfile' }
             ]
         });
 

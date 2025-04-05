@@ -1,12 +1,12 @@
 const express = require('express');
 const bodyParser = require('body-parser');
 const cookieParser = require('cookie-parser');
+const http = require('http');
+const { Server } = require('socket.io');
 
 // Models and Database
 const sequelize = require('./utils/database');
 // const fileUploadRoutes = require('./routes/file-upload');
-
-
 
 const errorHandler = require('./middleware/errorHandler');
 
@@ -21,58 +21,308 @@ const tripRoutes = require('./routes/trip');
 const hospitalRoutes = require('./routes/hospital');
 const dashboardRoutes = require('./routes/dashboard');
 const familyRoutes = require('./routes/family');    
+const patientRoutes = require('./routes/patient');
+const driverRoutes = require('./routes/driver');
+
+// Socket setup
 const { initializeSocket, getIo } = require('./utils/socket');
 
-const http = require('http');
-const Ambulance = require('./models/ambulance');
-const { where } = require('sequelize');
+// Import models from db object
+const db = require('./models');
+const User = db.User;
+const Ambulance = db.Ambulance;
+const AmbulanceRequest = db.AmbulanceRequest;
+const Hospital = db.Hospital;
+const Driver = db.Driver;
+const Patient = db.Patient;
+const HospitalStaff = db.HospitalStaff;
+const Trip = db.Trip;
+
+const { where, Op } = require('sequelize');
 const ambulanceService = require('./services/ambulanceService');
 const tripService = require('./services/tripService');
 const userSerivce = require('./services/userService');
-const Trip = require('./models/trip');
-const Hospital = require('./models/hospital');
-const AmbulanceRequest = require('./models/ambulanceRequest');
-const User = require('./models/user');
 
+// Initialize Express app
 const app = express();
 const server = http.createServer(app);
-// Initialize WebSocket
-initializeSocket(server);
 
-const driverSockets = {};
+// CORS configuration
+const cors = require('cors');
+app.use(cors({
+    origin: 'http://localhost:5173', // Your frontend URL
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
+    exposedHeaders: ['Content-Range', 'X-Content-Range']
+}));
+
+// Initialize Socket.io
+const io = new Server(server, {
+    cors: {
+        origin: "http://localhost:5173",
+        methods: ["GET", "POST"]
+    }
+});
+
+// Initialize socket maps
+const driverSockets = new Map();
+const patientSockets = new Map();
 const adminSockets = new Set();
-const ambulanceLocations = {};
-const activeTripRequests = {}; // Store active request (driver-patient mapping)
-const activeTrips = {}; // Store active trips (driver-patient mapping)
+const ambulanceLocations = new Map();
+const activeTripRequests = new Map();
+const activeTrips = new Map();
 
-// Handle driver socket connection
-getIo().on('connection', (socket) => {
+// Add cleanup function for inactive drivers
+const cleanupInactiveDrivers = async () => {
+    const inactiveTimeout = 5 * 60 * 1000; // 5 minutes
+    const now = Date.now();
+    
+    for (const [driverId, location] of ambulanceLocations.entries()) {
+        if (now - new Date(location.timestamp).getTime() > inactiveTimeout) {
+            await Ambulance.update(
+                { availability_status: 'Offline' },
+                { where: { driver_id: driverId } }
+            );
+            ambulanceLocations.delete(driverId);
+            driverSockets.delete(driverId);
+        }
+    }
+};
+
+// Run cleanup every 5 minutes
+setInterval(cleanupInactiveDrivers, 5 * 60 * 1000);
+
+// Handle socket connections
+io.on('connection', (socket) => {
     console.log('New user connected:', socket.id);
 
-    // When a driver logs in, associate them with a specific socket ID (driver_id)
+    // When a driver logs in, associate them with a specific socket ID
     socket.on('driver_login', async (driver_id) => {
-        driverSockets[driver_id] = socket.id; // Store the socket ID for the driver
-        console.log(`Driver ${driver_id} logged in and connected with socket ${socket.id}`);
-        await Ambulance.update({ availability_status: 'Available' }, { where: { driver_id } });
-        
-        // Only show patient details if there's an active request for this driver
-        if (activeTripRequests[driver_id]) {
-            const { patientSocketId, tripDetails, requestDetails } = activeTripRequests[driver_id];
-            const patient = await userSerivce.getUser(requestDetails.patient_id);
-            const requestDetailsWithPatient = {
-                id: requestDetails.id,
-                patientName: patient.name,
-                patientPhoneNumber: patient.phoneNumber,
-                patientMedicalHistory: patient.patient.medical_history,
-                ...requestDetails.dataValues
-            };
-            socket.emit("new_request", { requestDetails: requestDetailsWithPatient });
-        } else {
-            // If no active request, just emit a simple login success message
-            socket.emit("login_success", {
-                message: "Successfully logged in as driver",
-                driver_id: driver_id
+        try {
+            // Check if driver exists and is valid
+            const driver = await userSerivce.getUser(driver_id);
+            if (!driver) {
+                socket.emit('login_error', { message: 'Invalid driver ID' });
+                return;
+            }
+
+            // Store socket ID and update driver status
+            driverSockets.set(driver_id, socket.id);
+            await Ambulance.update(
+                { availability_status: 'Available' },
+                { where: { driver_id } }
+            );
+            
+            console.log(`Driver ${driver_id} logged in and connected with socket ${socket.id}`);
+            
+            // Check for the latest accepted request for this driver
+            const activeRequest = await AmbulanceRequest.findOne({
+                where: {
+                    driver_id: driver_id,
+                    status: {
+                        [Op.in]: ['Accepted'],
+                    }
+                },
+                order: [['createdAt', 'DESC']], // Get the latest request
+                include: [{
+                    model: User,
+                    as: 'patient',
+                    attributes: ['id', 'name', 'phoneNumber']
+                }]
             });
+            if (activeRequest) {
+                console.log('Found active request for driver:', activeRequest.id);
+                
+                // Check if there's an active trip
+                const activeTrip = await Trip.findOne({
+                    where: {
+                        request_id: activeRequest.id,
+                        status: {
+                            [Op.in]: ['Accepted', 'En Route', 'Completed', 'Picked Up'],
+                            [Op.notIn]: ['Cancelled']
+                        }
+                    },
+                    include: [{
+                        model: AmbulanceRequest,
+                        include: [{
+                            model: Hospital,
+                            attributes: ['id', 'name', 'lat_lng', 'phone']
+                        }]
+                    }]
+                });
+
+                // Create request details with pickup location
+                const requestDetails = {
+                    id: activeRequest.id,
+                    patient_id: activeRequest.patient_id,
+                    patientName: activeRequest.patient.name,
+                    patientPhoneNumber: activeRequest.patient.phoneNumber,
+                    pickup_location_lat: activeRequest.pickup_location_lat,
+                    pickup_location_long: activeRequest.pickup_location_long,
+                    pickup_location: `${activeRequest.pickup_location_lat}, ${activeRequest.pickup_location_long}`
+                };
+
+                // Add to active trip requests
+                activeTripRequests.set(driver_id, {
+                    patientId: activeRequest.patient_id,
+                    patientSocketId: null,
+                    requestDetails: requestDetails
+                });
+
+                // If there's an active trip, add it to activeTrips
+                if (activeTrip) {
+                    // Only proceed if trip is En Route or Picked Up
+                    if (activeTrip.status === 'En Route' || activeTrip.status === 'Picked Up') {
+                        activeTrips.set(driver_id, {
+                            tripId: activeTrip.id,
+                            patientSocketId: null, // Will be updated when patient connects
+                            requestId: activeRequest.id,
+                            status: activeTrip.status
+                        });
+
+                        // Get hospital details from the trip
+                        const hospital = activeTrip.ambulance_request.hospital;
+                        const [hospitalLat, hospitalLong] = hospital.lat_lng.split(',').map(coord => parseFloat(coord.trim()));
+
+                        socket.emit("trip_status", {
+                            status: "en_route",
+                            message: "You are currently on a trip",
+                            requestDetails: requestDetails,
+                            tripId: activeTrip.id,
+                            tripStatus: activeTrip.status,
+                            end_location: {
+                                lat: hospitalLat,
+                                lng: hospitalLong
+                            },
+                            hospital_details: {
+                                name: hospital.name,
+                                phone: hospital.phone
+                            }
+                        });
+                        }
+                   
+                } else {
+                    // No active trip found
+                    console.log('No active trip found for driver');
+                    socket.emit("request_status", {
+                        status: "null",
+                        message: "No active trip found",
+                        requestDetails: requestDetails
+                    });
+                }
+            } else {
+
+                console.log('No active requests found for driver');
+                socket.emit("login_success", {
+                    message: "Successfully logged in as driver",
+                    driver_id: driver_id
+                });
+            }
+        } catch (error) {
+            console.error('Error in driver_login:', error);
+            socket.emit('login_error', { message: 'Internal server error' });
+        }
+    });
+
+    // Handle driver location updates with debouncing
+    let locationUpdateTimeout;
+    socket.on("driver_location_update", async (data) => {
+        try {
+            const { driver_id, latitude, longitude } = data;
+            console.log("Received driver location update:", data);
+            
+            if (!driver_id || !latitude || !longitude) {
+                console.log("⚠️ Invalid location data received");
+                return;
+            }
+
+            // Clear previous timeout
+            if (locationUpdateTimeout) {
+                clearTimeout(locationUpdateTimeout);
+            }
+
+            // Debounce location updates (500ms)
+            locationUpdateTimeout = setTimeout(async () => {
+                try {
+                    // Update location in database
+                    await ambulanceService.setAmbulanceLocation(driver_id, latitude, longitude);
+                    
+                    // Get driver details
+                    const driver = await userSerivce.getUser(driver_id);
+                    const ambulance = await Ambulance.findOne({ where: { driver_id } });
+                    
+                    // Store location in memory with timestamp
+                    ambulanceLocations.set(driver_id, { 
+                        latitude, 
+                        longitude,
+                        timestamp: new Date().toISOString(),
+                        driver_name: driver.name,
+                        vehicle_number: ambulance?.vehicle_number || 'N/A',
+                        availability_status: ambulance?.availability_status || 'Unknown'
+                    });
+
+                    // Broadcast location to relevant clients
+                    const activeTrip = activeTrips.get(driver_id);
+                    console.log("Active trip:", activeTrip);
+                    if (activeTrip && activeTrip.patientSocketId) {
+                        // Get hospital details from the trip
+                        const trip = await Trip.findOne({
+                            where: { id: activeTrip.tripId },
+                            include: [{
+                                model: AmbulanceRequest,
+                                include: [{
+                                    model: Hospital,
+                                    attributes: ['id', 'name', 'lat_lng', 'phone']
+                                }]
+                            }]
+                        });
+
+                        if (trip) {
+                            const hospital = trip.ambulance_request.hospital;
+                            const [hospitalLat, hospitalLong] = hospital.lat_lng.split(',').map(coord => parseFloat(coord.trim()));
+
+                            console.log("Emitting location update to patient:", activeTrip.patientSocketId);
+                            io.to(activeTrip.patientSocketId).emit("driver_location_update", {
+                                request_id: activeTrip.requestId,
+                                latitude: latitude,
+                                longitude: longitude,
+                                end_location: {
+                                    lat: hospitalLat,
+                                    lng: hospitalLong
+                                },
+                                hospital_details: {
+                                    name: hospital.name,
+                                    phone: hospital.phone
+                                }
+                            });
+                        }
+                    }
+                } catch (error) {
+                    console.error('Error updating driver location:', error);
+                }
+            }, 500);
+        } catch (error) {
+            console.error('Error in driver_location_update:', error);
+        }
+    });
+
+    // Handle socket disconnection
+    socket.on('disconnect', async () => {
+        try {
+            // Find and cleanup driver data
+            for (const [driverId, socketId] of driverSockets.entries()) {
+                if (socketId === socket.id) {
+                    driverSockets.delete(driverId);
+                    await Ambulance.update(
+                        { availability_status: 'Offline' },
+                        { where: { driver_id: driverId } }
+                    );
+                    break;
+                }
+            }
+        } catch (error) {
+            console.error('Error handling socket disconnect:', error);
         }
     });
 
@@ -99,18 +349,18 @@ getIo().on('connection', (socket) => {
             }
 
             // Find the patient socket ID from activeTripRequests
-            const driverId = Object.keys(activeTripRequests).find(
-                id => activeTripRequests[id].requestDetails.id === request_id
+            const tripRequest = Array.from(activeTripRequests.entries()).find(
+                ([_, request]) => request.requestDetails.id === request_id
             );
 
-            if (!driverId) {
+            if (!tripRequest) {
                 console.log('No active trip request found for:', request_id);
                 return;
             }
-            console.log("trip", trip.toJSON());
 
-            const { patientSocketId } = activeTripRequests[driverId];
-            const driverSocketId = driverSockets[driverId];
+            const [driverId, request] = tripRequest;
+            const { patientSocketId } = request;
+            const driverSocketId = driverSockets.get(driverId);
 
             // Get hospital details from the request
             const hospital = trip.ambulance_request.hospital;
@@ -128,10 +378,10 @@ getIo().on('connection', (socket) => {
             console.log('Emitting trip end location:', endLocation);
             
             // Emit to patient
-            getIo().to(patientSocketId).emit('trip_end_location', endLocation);
+            io.to(patientSocketId).emit('trip_end_location', endLocation);
             
             // Emit to driver
-            getIo().to(driverSocketId).emit('trip_end_location', endLocation);
+            io.to(driverSocketId).emit('trip_end_location', endLocation);
 
             // Update trip status to "Picked Up"
             await trip.update({ status: "Picked Up" });
@@ -165,24 +415,31 @@ getIo().on('connection', (socket) => {
             }
 
             // Find the patient socket ID from activeTripRequests
-            const driverId = Object.keys(activeTripRequests).find(
-                id => activeTripRequests[id].requestDetails.id === request_id
+            const tripRequest = Array.from(activeTripRequests.entries()).find(
+                ([_, request]) => request.requestDetails.id === request_id
             );
 
-            if (!driverId) {
+            if (!tripRequest) {
                 console.log('No active trip request found for:', request_id);
                 return;
             }
 
-            const { patientSocketId } = activeTripRequests[driverId];
-            const driverSocketId = driverSockets[driverId];
+            const [driverId, request] = tripRequest;
+            const { patientSocketId } = request;
+            const driverSocketId = driverSockets.get(driverId);
 
-            // Update trip status to "Completed"
+            // Update trip status to "Completed" in the database
             await trip.update({ 
                 status: "Completed",
-                end_time: new Date()
+                end_time: new Date(),
+                completed_at: new Date()
             });
-            console.log('Updated trip status to Completed');
+
+            // Update ambulance request status
+            await AmbulanceRequest.update(
+                { status: 'completed' },
+                { where: { id: request_id } }
+            );
 
             // Update ambulance status to Available
             await Ambulance.update(
@@ -191,12 +448,12 @@ getIo().on('connection', (socket) => {
             );
 
             // Clear the location update interval
-            if (activeTripRequests[driverId]?.locationInterval) {
-                clearInterval(activeTripRequests[driverId].locationInterval);
+            if (request.locationInterval) {
+                clearInterval(request.locationInterval);
             }
 
             // Remove from active trips
-            delete activeTripRequests[driverId];
+            activeTripRequests.delete(driverId);
 
             // Emit trip completion to both patient and driver
             const completionMessage = {
@@ -208,57 +465,17 @@ getIo().on('connection', (socket) => {
             console.log('Emitting trip completion:', completionMessage);
             
             // Emit to patient
-            getIo().to(patientSocketId).emit('trip_completed', completionMessage);
+            io.to(patientSocketId).emit('trip_completed', completionMessage);
             
             // Emit to driver
-            getIo().to(driverSocketId).emit('trip_completed', completionMessage);
+            io.to(driverSocketId).emit('trip_completed', completionMessage);
 
         } catch (error) {
             console.error('Error in complete_trip:', error);
-        }
-    });
-
-    socket.on("driver_location_update", async (data) => {
-        console.log("📍 Driver location update received:", data);
-        const { driver_id, latitude, longitude } = data;
-        
-        if (!driver_id || !latitude || !longitude) {
-            console.log("⚠️ Invalid location data received. Missing fields:", {
-                driver_id: !!driver_id,
-                latitude: !!latitude,
-                longitude: !!longitude
+            socket.emit('trip_response', {
+                status: 'error',
+                message: 'An error occurred while completing the trip.'
             });
-            return;
-        }
-
-        try {
-            console.log("Updating location for driver:", driver_id);
-            // Update location in database
-            await ambulanceService.setAmbulanceLocation(driver_id, latitude, longitude);
-            
-            // Get driver details
-            const driver = await userSerivce.getUser(driver_id);
-            const ambulance = await Ambulance.findOne({ where: { driver_id } });
-            
-            // Store location in memory with driver details
-            ambulanceLocations[driver_id] = { 
-                latitude, 
-                longitude,
-                timestamp: new Date().toISOString(),
-                driver_name: driver.name,
-                vehicle_number: ambulance?.vehicle_number || 'N/A',
-                availability_status: ambulance?.availability_status || 'Unknown'
-            };
-            
-            console.log("Current ambulance locations:", ambulanceLocations);
-            
-            // Emit to admin dashboard immediately
-            adminSockets.forEach((adminSocket) => {
-                console.log("Sending location update to admin:", adminSocket);
-                getIo().to(adminSocket).emit("ambulance_locations", ambulanceLocations);
-            });
-        } catch (error) {
-            console.error("Error updating driver location:", error);
         }
     });
 
@@ -273,14 +490,14 @@ getIo().on('connection', (socket) => {
                 where: { role: 'driver' },
                 include: [{
                     model: Ambulance,
-                    as: 'driver',
+                    as: 'assignedAmbulance',
                     attributes: ['vehicle_number', 'availability_status']
                 }]
             });
             
             // Update ambulanceLocations with driver details
             for (const driver of drivers) {
-                const ambulance = driver.driver;
+                const ambulance = driver.assignedAmbulance;
                 if (ambulanceLocations[driver.id]) {
                     ambulanceLocations[driver.id] = {
                         ...ambulanceLocations[driver.id],
@@ -292,7 +509,7 @@ getIo().on('connection', (socket) => {
             }
             
             // Send current locations immediately when admin connects
-            getIo().to(socket.id).emit("ambulance_locations", ambulanceLocations);
+            io.to(socket.id).emit("ambulance_locations", ambulanceLocations);
         } catch (error) {
             console.error("Error fetching driver details for admin:", error);
         }
@@ -308,14 +525,14 @@ getIo().on('connection', (socket) => {
                 where: { role: 'driver' },
                 include: [{
                     model: Ambulance,
-                    as: 'driver',
+                    as: 'assignedAmbulance',
                     attributes: ['vehicle_number', 'availability_status']
                 }]
             });
             
             // Update ambulanceLocations with all driver details
             for (const driver of drivers) {
-                const ambulance = driver.driver;
+                const ambulance = driver.assignedAmbulance;
                 ambulanceLocations[driver.id] = {
                     ...ambulanceLocations[driver.id] || {},
                     driver_name: driver.name,
@@ -331,7 +548,7 @@ getIo().on('connection', (socket) => {
             // Send to all admin sockets
             adminSockets.forEach((adminSocket) => {
                 console.log("Sending periodic update to admin:", adminSocket);
-                getIo().to(adminSocket).emit("ambulance_locations", ambulanceLocations);
+                io.to(adminSocket).emit("ambulance_locations", ambulanceLocations);
             });
         } catch (error) {
             console.error("Error updating driver details for periodic update:", error);
@@ -339,17 +556,406 @@ getIo().on('connection', (socket) => {
     }, 15000);
 
     socket.on("request_ambulance", async (data) => {
+        try {
+            console.log("=== Driver Request Flow ===");
+            console.log("Request Data:", data);
 
+            if (!data.patient_id || !data.pickup_location_lat || !data.pickup_location_long) {
+                console.error("Missing required data:", data);
+                socket.emit("ambulance_response", {
+                    status: "error",
+                    message: "Missing required information. Please try again.",
+                });
+                return;
+            }
+
+            // Check for existing active request for this patient
+            const existingRequest = await AmbulanceRequest.findOne({
+                where: {
+                    patient_id: data.patient_id,
+                    status: {
+                        [Op.in]: ['Pending', 'Accepted']
+                    }
+                },
+                order: [['createdAt', 'DESC']] // Get the latest request
+            });
+
+            if (existingRequest) {
+                console.log("Patient already has an active request:", existingRequest.id);
+                
+                // First check if there's an active trip
+                const activeTrip = await Trip.findOne({
+                    where: {
+                        request_id: existingRequest.id,
+                        status: {
+                            [Op.in]: ['Accepted', 'En Route', 'Completed']
+                        }
+                    }
+                });
+
+                if (activeTrip) {
+                    // Trip exists, so driver is guaranteed to be assigned
+                    console.log("Active trip found:", activeTrip);
+                    const driver = await userSerivce.getUser(activeTrip.driver_id);
+                    const ambulance = await Ambulance.findOne({ where: { driver_id: activeTrip.driver_id } });
+                    const hospital = await Hospital.findByPk(activeTrip.hospital_id);
+                    
+                    // Emit trip data to patient with request_id
+                    socket.emit("existing_request", {
+                        status: "success",
+                        requestId: existingRequest.id,
+                        trip: {
+                            id: activeTrip.id,
+                            status: activeTrip.status,
+                            driver_name: driver.name,
+                            driver_phone: driver.phone_number,
+                            vehicle_number: ambulance.vehicle_number,
+                            driver_lat: driver.latitude,
+                            driver_long: driver.longitude,
+                            end_lat: hospital.latitude,
+                            end_long: hospital.longitude,
+                            hospital_name: hospital.name,
+                            hospital_phone: hospital.phone_number
+                        }
+                    });
+                } else {
+                    // No active trip, check if request has a driver assigned
+                    const driver = await userSerivce.getUser(existingRequest.driver_id);
+                    const ambulance = await Ambulance.findOne({ where: { driver_id: existingRequest.driver_id } });
+                    
+                    if (driver && ambulance) {
+                        // Driver is assigned to the request
+                        socket.emit("existing_request", {
+                            status: "success",
+                        requestId: existingRequest.id,
+                        driverDetails: {
+                            name: driver.name,
+                                phoneNumber: driver.phone_number,
+                                vehicleNumber: ambulance.vehicle_number,
+                                latitude: driver.latitude,
+                                longitude: driver.longitude
+                        }
+                    });
+                } else {
+                        // Request exists but no driver assigned yet
+                    socket.emit("existing_request", {
+                            status: "success",
+                            requestId: existingRequest.id,
+                            message: "Your request is being processed"
+                        });
+                    }
+                }
+            } else {
+                // No active request found
+                socket.emit("existing_request", {
+                    status: "error",
+                    message: "No active request found"
+                });
+            }
+        } catch (error) {
+            console.error("Error in request_ambulance:", error);
+            socket.emit("ambulance_response", {
+                status: "error",
+                message: "An error occurred. Please try again.",
+            });
+        }
+    });
+
+    // ✅ Handle Driver Accepting Trip
+    socket.on("accept_trip", async ({ requestId, driverId }) => {
+        console.log(`✅ Driver ${driverId} accepted the trip.`);
+
+        if (activeTrips[driverId]) {
+            console.log("⚠️ Driver already has an active trip.");
+            return;
+        }
+
+        const ambulance = await Ambulance.findOne({ where: { driver_id: driverId } });
+        const driver = await userSerivce.getUser(driverId);
+
+        if (!ambulance) {
+            console.log("⚠️ Ambulance not found for this driver.", driverId);
+            return;
+        }
+
+        // Find the request in activeTripRequests using requestId
+        const tripRequest = Array.from(activeTripRequests.entries()).find(
+            ([_, request]) => request.requestDetails.id === requestId
+        );
+
+        if (!tripRequest) {
+            console.log("⚠️ No active trip request found for:", requestId);
+            return;
+        }
+
+        const [_, request] = tripRequest;
+        const { patientSocketId, tripDetails, requestDetails } = request;
 
         try {
-            // Create an ambulance request
-            const request = await tripService.createRequest(data);
+            // Update trip status to "Accepted" in the database
+            const trip = await tripService.acceptRequest({
+                request_id: requestDetails.id,
+                driver_id: driverId,
+                ambulance_id: ambulance.id
+            });
 
-            const patient = await userSerivce.getUser(request.patient_id);
+            // Emit trip acceptance to the specific patient's socket using getIo()
+            const tripAcceptedData = {
+                driverId,
+                name: driver.name,
+                phoneNumber: driver.phoneNumber,
+                vehicleNumber: ambulance.vehicle_number,
+                message: "Your ambulance is on the way!",
+            };
+
+            console.log("Debug - Attempting to emit trip_accepted to socket:", patientSocketId);
+            console.log("Debug - Trip accepted data:", tripAcceptedData);
+
+            // Use getIo().to() consistently for both patient and driver
+            io.to(patientSocketId).emit("trip_accepted", tripAcceptedData);
+            io.to(driverSockets.get(driverId)).emit("trip_accepted", {
+                ...tripAcceptedData,
+                message: "Trip accepted successfully"
+            });
+
+            console.log("Debug - Event emitted successfully");
+
+            // Start sending live location updates every 5 seconds
+            const locationInterval = setInterval(async () => {
+                // Fetch driver's live location from the database or GPS API
+                const driverLocation = await ambulanceService.getAmbulanceLocation(ambulance.id);
+
+                if (!driverLocation) {
+                    console.log(`⚠️ No location found for Driver ID: ${driverId}`);
+                    return;
+                }
+
+                console.log(`📍 Sending location update to Patient: ${JSON.stringify(driverLocation)}`);
+
+                io.to(patientSocketId).emit("driver_location_update", driverLocation);
+            }, 5000); // Send every 5 seconds
+
+            // Store the interval reference so it can be cleared later
+            request.locationInterval = locationInterval;
+
+        } catch (error) {
+            console.log("⚠️ Error accepting trip:", error);
+            socket.emit("trip_response", {
+                status: "error",
+                message: "An error occurred while accepting the trip.",
+            });
+        }
+    });
+    socket.on("cancel_trip", async (data) => {
+        try {
+            console.log("Trip/Request", data.requestId, "cancelled by", data.cancelledBy);
+            
+            // Find the trip associated with this request
+            const trip = await Trip.findOne({
+                where: { request_id: data.requestId }
+            });
+
+            if (trip) {
+                console.log("Cancelling active trip");
+                // Update trip status to "cancelled" (note: using lowercase to match enum)
+                await trip.update({ status: "Cancelled" });
+                
+                // Get the request to notify the patient
+                const request = await AmbulanceRequest.findByPk(data.requestId);
+                if (request && request.patient_socket_id) {
+                    io.to(request.patient_socket_id).emit("trip_cancelled", {
+                        type: "trip",
+                        message: "Your trip has been cancelled."
+                    });
+                }
+                
+                // Clean up active trips
+                activeTrips.delete(trip.driver_id);
+            } else {
+                console.log("Cancelling request only");
+                // Update request status to "cancelled" (note: using lowercase to match enum)
+                await AmbulanceRequest.update(
+                    { status: "cancelled" },
+                    { where: { id: data.requestId } }
+                );
+                
+                // Get the request to notify the patient
+                const request = await AmbulanceRequest.findByPk(data.requestId);
+                if (request && request.patient_socket_id) {
+                    io.to(request.patient_socket_id).emit("trip_cancelled", {
+                        type: "request",
+                        message: "Your request has been cancelled."
+                    });
+                }
+            }
+            
+            // Clean up active requests
+            activeTripRequests.delete(data.requestId);
+            
+            // If cancelled by driver, update their availability
+            if (data.cancelledBy === "driver") {
+                const driver = await userSerivce.getUser(trip?.driver_id || data.driverId);
+                if (driver) {
+                    await driver.update({ availability_status: "Available" });
+                }
+            }
+            
+            console.log("Trip/Request cancelled successfully");
+        } catch (error) {
+            console.error("Error cancelling trip/request:", error);
+        }
+    });
+
+    // Handle driver disconnect
+    socket.on('disconnect', () => {
+        for (let driverId in driverSockets) {
+            if (driverSockets[driverId] === socket.id) {
+                delete driverSockets[driverId];
+
+                Ambulance.update({ availability_status: 'Offline' }, { where: { driver_id: driverId } });
+                console.log(`Driver ${driverId} disconnected`);
+                break;
+            }
+        }
+    });
+
+    // Add new event handler for patient reconnection
+    socket.on("patient_reconnect", async (patient_id) => {
+        try {
+            console.log("=== Patient Reconnect Flow ===");
+            console.log("Patient ID:", patient_id);
+            console.log("Socket ID:", socket.id);
+
+            // Store patient socket
+            patientSockets.set(patient_id, socket.id);
+
+            // Check for any active request for this patient
+            const activeRequest = await AmbulanceRequest.findOne({
+                where: {
+                    patient_id: patient_id,
+                    status: {
+                        [Op.in]: ['pending', 'accepted']
+                    }
+                },
+                include: [{
+                    model: User,
+                    as: 'patient',
+                    attributes: ['id', 'name', 'phoneNumber']
+                }]
+            });
+
+            if (activeRequest) {
+                console.log("Found active request for patient:", activeRequest.id);
+
+                // Check if there's an active trip
+                const activeTrip = await Trip.findOne({
+                    where: {
+                        request_id: activeRequest.id,
+                        status: {
+                            [Op.in]: ['Accepted', 'En Route', 'Completed']
+                        }
+                    },
+                    include: [{
+                        model: AmbulanceRequest,
+                        include: [{
+                            model: Hospital,
+                            attributes: ['id', 'name', 'lat_lng', 'phone']
+                        }]
+                    }]
+                });
+
+                if (activeTrip) {
+                    // Update activeTrips with patient's socket ID
+                    const driverId = activeTrip.ambulance_request.driver_id;
+                    activeTrips.set(driverId, {
+                        tripId: activeTrip.id,
+                        patientSocketId: socket.id,
+                        requestId: activeRequest.id,
+                        status: activeTrip.status
+                    });
+
+                    // Get driver details from the trip
+                    const driver = await userSerivce.getUser(driverId);
+                    const ambulance = await Ambulance.findOne({ where: { driver_id: driverId } });
+                    const hospital = activeTrip.ambulance_request.hospital;
+                    const [hospitalLat, hospitalLong] = hospital.lat_lng.split(',').map(coord => parseFloat(coord.trim()));
+
+                    // Emit trip data to patient with request_id
+                    socket.emit("existing_request", {
+                        status: "success",
+                                requestId: activeRequest.id,
+                        trip: {
+                            id: activeTrip.id,
+                            status: activeTrip.status,
+                            driver_name: driver.name,
+                            driver_phone: driver.phone_number,
+                            vehicle_number: ambulance.vehicle_number,
+                            driver_lat: driver.latitude,
+                            driver_long: driver.longitude,
+                            end_lat: hospitalLat,
+                            end_long: hospitalLong,
+                            hospital_name: hospital.name,
+                            hospital_phone: hospital.phone
+                        }
+                    });
+                } else {
+                    // No active trip, check if request has a driver assigned
+                    const driver = await userSerivce.getUser(activeRequest.driver_id);
+                    const ambulance = await Ambulance.findOne({ where: { driver_id: activeRequest.driver_id } });
+                    
+                    if (driver && ambulance) {
+                        // Driver is assigned to the request
+                        socket.emit("existing_request", {
+                            status: "success",
+                                requestId: activeRequest.id,
+                                driverDetails: {
+                                    name: driver.name,
+                                phoneNumber: driver.phone_number,
+                                vehicleNumber: ambulance.vehicle_number,
+                                latitude: driver.latitude,
+                                longitude: driver.longitude
+                            }
+                        });
+                    } else {
+                        // Request exists but no driver assigned yet
+                        socket.emit("existing_request", {
+                            status: "success",
+                            requestId: activeRequest.id,
+                            message: "Your request is being processed"
+                        });
+                    }
+                }
+            }
+        } catch (error) {
+            console.error("Error in patient_reconnect:", error);
+            socket.emit("error", { message: "Internal server error" });
+        }
+    });
+
+    // Handle retry request
+    socket.on("retry_request", async ({ requestId }) => {
+        try {
+            console.log(`Retrying request: ${requestId}`);
+            
+            // Find the original request
+            const request = await AmbulanceRequest.findOne({
+                where: { id: requestId },
+                include: [{
+                    model: User,
+                    as: 'patient',
+                    attributes: ['id', 'name', 'phoneNumber']
+                }]
+            });
+
+            if (!request) {
+                console.log("Request not found");
+                return;
+            }
 
             // Get available drivers
             const driverIds = Object.keys(driverSockets);
             const availableAmbulances = await ambulanceService.getAvailableAmbulances(driverIds);
+            
             // Filter drivers based on availability
             const filteredDriverSockets = Object.fromEntries(
                 Object.entries(driverSockets).filter(([driverId]) =>
@@ -379,267 +985,41 @@ getIo().on('connection', (socket) => {
                 return;
             }
 
-
-            activeTripRequests[selectedDriverId] = { patientSocketId: socket.id, tripDetails: data, requestDetails: request };
+            // Update active requests
+            activeTripRequests.set(selectedDriverId, {
+                patientSocketId: socket.id,
+                tripDetails: {
+                    pickup_location_lat: request.pickup_location_lat,
+                    pickup_location_long: request.pickup_location_long,
+                    patient_id: request.patient_id
+                },
+                requestDetails: request
+            });
 
             const requestDetails = {
                 id: request.id,
-                patientName: patient.name,
-                patientPhoneNumber: patient.phoneNumber,
-                patientMedicalHistory: patient.patient.medical_history,
+                patientName: request.patient.name,
+                patientPhoneNumber: request.patient.phoneNumber,
+                patientMedicalHistory: request.patient.patient?.medical_history,
                 ...request.dataValues
             };
 
-            socket.to(driverSocketId).emit("new_request", { requestDetails: requestDetails });
-
+            // Emit to driver
+            io.to(driverSocketId).emit("new_request", { requestDetails });
 
         } catch (error) {
-            console.log("🚨 Error creating ambulance request:", error);
+            console.error("Error retrying request:", error);
             socket.emit("ambulance_response", {
                 status: "error",
-                message: "An error occurred while creating the ambulance request.",
+                message: "Failed to retry the request. Please try again.",
             });
-        }
-    });
-
-    // ✅ Handle Driver Accepting Trip
-    socket.on("accept_trip", async ({ requestId, driverId }) => {
-        console.log(`✅ Driver ${driverId} accepted the trip.`);
-
-        if (activeTrips[driverId]) {
-            console.log("⚠️ Driver already has an active trip.");
-            return;
-        }
-
-        const ambulance = await Ambulance.findOne({ where: { driver_id: driverId } });
-        const driver = await userSerivce.getUser(driverId);
-
-        if (!ambulance) {
-            console.log("⚠️ Ambulance not found for this driver.", driverId);
-            return;
-        }
-
-        const { patientSocketId, tripDetails, requestDetails } = activeTripRequests[driverId];
-        console.log("Debug - Patient Socket ID:", patientSocketId);
-        console.log("Debug - Active Trip Requests:", activeTripRequests);
-        console.log("Debug - Driver Sockets:", driverSockets);
-
-        try {
-            // Update trip status to "Accepted" in the database
-            const trip = await tripService.acceptRequest({
-                request_id: requestDetails.id,
-                driver_id: driverId,
-                ambulance_id: ambulance.id
-            });
-
-            // Emit trip acceptance to the specific patient's socket using getIo()
-            const tripAcceptedData = {
-                driverId,
-                name: driver.name,
-                phoneNumber: driver.phoneNumber,
-                vehicleNumber: ambulance.vehicle_number,
-                message: "Your ambulance is on the way!",
-            };
-
-            console.log("Debug - Attempting to emit trip_accepted to socket:", patientSocketId);
-            console.log("Debug - Trip accepted data:", tripAcceptedData);
-
-            // Use getIo().to() consistently for both patient and driver
-            getIo().to(patientSocketId).emit("trip_accepted", tripAcceptedData);
-            getIo().to(driverSockets[driverId]).emit("trip_accepted", {
-                ...tripAcceptedData,
-                message: "Trip accepted successfully"
-            });
-
-            console.log("Debug - Event emitted successfully");
-
-            // Start sending live location updates every 5 seconds
-            const locationInterval = setInterval(async () => {
-                // Fetch driver's live location from the database or GPS API
-                const driverLocation = await ambulanceService.getAmbulanceLocation(ambulance.id);
-
-                if (!driverLocation) {
-                    console.log(`⚠️ No location found for Driver ID: ${driverId}`);
-                    return;
-                }
-
-                console.log(`📍 Sending location update to Patient: ${JSON.stringify(driverLocation)}`);
-
-                getIo().to(patientSocketId).emit("driver_location_update", driverLocation);
-            }, 5000); // Send every 5 seconds
-
-            // Store the interval reference so it can be cleared later
-            activeTripRequests[driverId].locationInterval = locationInterval;
-
-        } catch (error) {
-            console.log("⚠️ Error accepting trip:", error);
-            socket.emit("trip_response", {
-                status: "error",
-                message: "An error occurred while accepting the trip.",
-            });
-        }
-    });
-    socket.on("cancel_trip", async ({ requestId, cancelledBy }) => {
-        console.log(`🚨 Trip ${requestId} cancelled by ${cancelledBy}`);
-
-        // Find the driver assigned to this request
-        const driverId = Object.keys(activeTripRequests).find(
-            (id) => activeTripRequests[id].requestDetails.id === requestId
-        );
-
-        if (!driverId) {
-            console.log("⚠️ No active trip found for this request.");
-            return;
-        }
-
-        const { patientSocketId, tripDetails } = activeTripRequests[driverId];
-
-        // If the patient cancels
-        if (cancelledBy === "patient") {
-            console.log(`❌ Trip ${requestId} cancelled by the patient.`);
-
-            // Notify the driver
-            socket.to(driverSockets[driverId]).emit("trip_cancelled", {
-                message: "The patient has cancelled the request.",
-            });
-
-            // Remove the trip from active trips
-            delete activeTripRequests[driverId];
-
-            return;
-        }
-
-        // If the driver cancels
-        if (cancelledBy === "driver") {
-            console.log(`❌ Trip ${requestId} cancelled by the driver.`);
-
-            // Remove this trip
-            delete activeTripRequests[driverId];
-
-            // Find a new available driver
-            const availableDriverIds = Object.keys(driverSockets).filter(
-                (id) => id !== driverId
-            );
-
-            if (availableDriverIds.length === 0) {
-                console.log("❌ No replacement driver found.");
-
-                // Notify the patient
-                socket.to(patientSocketId).emit("trip_cancelled", {
-                    message: "Your driver cancelled, and no other ambulances are available.",
-                });
-
-                return;
-            }
-
-            // Assign a new driver
-            const newDriverId = availableDriverIds[0];
-            const newDriverSocketId = driverSockets[newDriverId];
-
-            console.log(`🚑 Reassigning trip to Driver ID: ${newDriverId}`);
-
-            // Store new trip details
-            activeTripRequests[newDriverId] = { patientSocketId, tripDetails };
-
-            // Get patient details
-            const patient = await userSerivce.getUser(tripDetails.patient_id);
-            const requestDetails = {
-                id: tripDetails.id,
-                patientName: patient.name,
-                patientPhoneNumber: patient.phoneNumber,
-                patientMedicalHistory: patient.patient.medical_history,
-                ...tripDetails
-            };
-
-            // Notify the new driver
-            socket.to(newDriverSocketId).emit("new_request", { requestDetails });
-
-            return;
-        }
-    });
-
-
-    // socket.on("request_ambulance", async (data) => {
-    //     console.log("Ambulance requested:", data);
-
-    //     // Here you can find the nearest driver or any other logic
-    //     const driver = driverSockets[0]; // For example, pick the first available driver
-    //     const driverIds = Object.keys(driverSockets)
-
-
-    //     try {
-    //         const availableAmbulances = await ambulanceService.getAvailableAmbulances(driverIds);
-    //         const filteredDriverSockets = Object.fromEntries(
-    //             Object.entries(driverSockets).filter(([driverId]) =>
-    //                 availableAmbulances.some(
-    //                     (ambulance) =>
-    //                         ambulance.driver_id === Number(driverId) && ambulance.availability_status === 'Available'
-    //                 )
-    //             )
-    //         );
-    //         // Pick the first available driver (or implement nearest driver logic)
-    //         const availableDriverIds = Object.keys(filteredDriverSockets);
-    //         if (availableDriverIds.length === 0) {
-    //             console.log("No available drivers found.");
-    //             return;
-    //         }
-
-    //         const selectedDriverId = availableDriverIds[0]; // Pick the first one
-    //         const driverSocketId = filteredDriverSockets[selectedDriverId];
-
-    //         console.log(`Assigning request to driver ID: ${selectedDriverId}`);
-
-    //         socket.to(driverSocketId).emit("new_request", { tripDetails: data });
-    //     } catch (error) {
-    //         console.log("Error: ", error);
-    //     }
-    //     // try {
-
-    //     //     const availableAmbulance = ambulanceService.getAvailableAmbulance(driverIds);
-    //     //     if (availableAmbulance) {
-    //     //         socket.emit("ambulance_response",
-    //     //             {
-    //     //                 status: "success",
-    //     //                 message: "Ambulance found",
-    //     //                 data: availableAmbulance
-    //     //             }
-    //     //         );
-    //     //     } else {
-    //     //         socket.emit("ambulance_response",
-    //     //             {
-    //     //                 status: "error",
-    //     //                 message: "Ambulance not found",
-    //     //                 data: null
-    //     //             }
-    //     //         );
-    //     //     }
-    //     // } catch (error) {
-    //     //     console.log("Error: ", error);
-    //     // }
-    //     // Emit the response back to the patient with driver details
-
-    // });
-
-    // Handle driver disconnect
-    socket.on('disconnect', () => {
-        for (let driverId in driverSockets) {
-            if (driverSockets[driverId] === socket.id) {
-                delete driverSockets[driverId];
-
-                Ambulance.update({ availability_status: 'Offline' }, { where: { driver_id: driverId } });
-                console.log(`Driver ${driverId} disconnected`);
-                break;
-            }
         }
     });
 });
 
-
-
 app.use(express.urlencoded({ extended: true }));
 app.use(bodyParser.json());
 app.use(cookieParser());
-
 
 const allowedOrigins = ['http://localhost:5174', 'http://localhost:5173'];
 
@@ -653,8 +1033,6 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     next();
 });
-
-
 
 const fileStorage = multer.diskStorage({
     destination: (req, file, cb) => {
@@ -683,15 +1061,7 @@ const fileFilter = (req, file, cb) => {
     }
 };
 
-
 app.use('/uploads', express.static('uploads'));
-
-
-// app.use('/file-upload',
-//     multer({ storage: fileStorage, fileFilter: fileFilter }).single('file'),
-//     fileUploadRoutes);
-
-
 
 app.use(errorHandler);
 app.use('/auth', authRoutes);
@@ -703,8 +1073,8 @@ app.use('/trips', tripRoutes);
 app.use('/hospitals', hospitalRoutes);
 app.use('/dashboard', dashboardRoutes);
 app.use('/family', familyRoutes);
-
-
+app.use('/patient', patientRoutes);
+app.use('/driver', driverRoutes);
 
 sequelize.sync()
     .then(() => {

@@ -1,10 +1,11 @@
+const { Sequelize } = require("sequelize");
 const sequelize = require("../utils/database");
 const User = require("./user");
 
 
 const Patient = sequelize.define('patient', {
     id: {
-        type: sequelize.Sequelize.INTEGER,
+        type: Sequelize.INTEGER,
         primaryKey: true,
         allowNull: false,
         references: {
@@ -13,16 +14,13 @@ const Patient = sequelize.define('patient', {
         }
     },
     medical_history: {
-        type: sequelize.Sequelize.TEXT,
+        type: Sequelize.TEXT,
         allowNull: true
     },
     preferred_language: {
-        type: sequelize.Sequelize.STRING,
+        type: Sequelize.STRING,
         allowNull: false
     }
 });
-
-Patient.belongsTo(User, { foreignKey: 'id' });
-User.hasOne(Patient, { foreignKey: 'id' });
 
 module.exports = Patient;
