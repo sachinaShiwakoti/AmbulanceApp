@@ -3,8 +3,20 @@ const router = express.Router();
 const familyController = require('../controllers/family');
 const isAuth = require('../middleware/is-auth');
 
-router.post('/', isAuth, familyController.createFamilyRelation); // Create relation
-router.get('/:patientId', isAuth, familyController.getFamilyByPatientId); // Get relation
-router.delete('/', isAuth, familyController.removeFamilyRelation); // Remove relation
+// All family routes require authentication
+router.use(isAuth);
+
+
+// Get family members for the authenticated user
+router.get('/', familyController.getFamilyByPatientId);
+// get family memebnr trip
+
+// Add a family member
+router.post('/add', familyController.addFamilyMember);
+
+// Remove a family member
+router.delete('/:familyMemberId', familyController.removeFamilyMember);
+
+
 
 module.exports = router;

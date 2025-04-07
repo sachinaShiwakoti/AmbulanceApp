@@ -11,8 +11,8 @@ const HospitalStaff = sequelize.define('hospital_staff', {
         type: DataTypes.INTEGER,
         allowNull: false
     },
-    role: {
-        type: DataTypes.ENUM('Doctor', 'Nurse', 'Receptionist'),
+    staff_role: {
+        type: DataTypes.STRING,
         allowNull: false
     }
 });

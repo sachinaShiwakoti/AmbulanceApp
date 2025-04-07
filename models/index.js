@@ -44,6 +44,17 @@ AmbulanceRequest.belongsTo(Ambulance, { foreignKey: 'ambulance_id', as: 'assigne
 AmbulanceRequest.hasOne(Trip, { foreignKey: 'request_id', as: 'trip' });
 Trip.belongsTo(AmbulanceRequest, { foreignKey: 'request_id', as: 'request' });
 
+// User.hasOne(PasswordResetToken, { foreignKey: 'userId', as: 'passwordResetToken' });
+// PasswordResetToken.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+// Family relationship (many-to-many between users)
+User.belongsToMany(User, {
+  as: 'familyMembers',
+  through: 'family',
+  foreignKey: 'userId',
+  otherKey: 'familyMemberId'
+});
+
 module.exports = {
   User,
   Driver,

@@ -1,5 +1,5 @@
 const { Op } = require("sequelize");
-const { PasswordResetToken } = require("../models/passwordresettoken");
+const PasswordResetToken  = require("../models/passwordresettoken");
 const crypto = require('crypto');
 const userService = require('./userService');
 const sequelize = require("../utils/database");

@@ -7,16 +7,16 @@ const User = require("../models/user");
 router.get("/", async (req, res) => {
     try {
         const ambulances = await Ambulance.findAll({
-            include: [{ model: User, as: "driver", attributes: ["id", "name", "email", "phoneNumber"] }]
+            include: [{ model: User, as: "ambulanceDriver", attributes: ["id", "name", "email", "phoneNumber"] }]
         });
 
         const formattedAmbulances = ambulances.map(ambulance => ({
             id: ambulance.id,
             vehicle_number: ambulance.vehicle_number,
             driver_id: ambulance.driver_id,
-            driver_name: ambulance.driver?.name || null,
-            driver_email: ambulance.driver?.email || null,
-            driver_phone: ambulance.driver?.phoneNumber || null,
+            driver_name: ambulance.ambulanceDriver?.name || null,
+            driver_email: ambulance.ambulanceDriver?.email || null,
+            driver_phone: ambulance.ambulanceDriver?.phoneNumber || null,
             availability_status: ambulance.availability_status,
             last_location_lat: ambulance.last_location_lat,
             last_location_long: ambulance.last_location_long

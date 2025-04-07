@@ -17,10 +17,6 @@ const Patient = sequelize.define('patient', {
         type: Sequelize.TEXT,
         allowNull: true
     },
-    preferred_language: {
-        type: Sequelize.STRING,
-        allowNull: false
-    }
 });
 
 module.exports = Patient;

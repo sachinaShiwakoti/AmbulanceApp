@@ -1,105 +1,79 @@
+const { User } = require('../models');
 const { Op } = require('sequelize');
-const Family = require('../models/family');
 
-const User = require('../models/user');
-const sequelize = require('../utils/database');
+const familyService = {
+  // Get family members for a user
+  getFamilyByPatientId: async (userId) => {
+    try {
+      const user = await User.findByPk(userId, {
+        include: [{
+          model: User,
+          as: 'familyMembers',
+          through: { attributes: [] } // Don't include join table attributes
+        }]
+      });
 
-
-async function createFamilyRelation(patientId, secondPatientId) {
-  if (patientId === secondPatientId) {
-    throw new Error("A patient cannot be related to themselves.");
-  }
-
-  const existingRelation = await Family.findOne({
-    where: {
-      [Op.or]: [
-        { patientId, secondPatientId },
-        { patientId: secondPatientId, secondPatientId: patientId }
-      ]
-    }
-  });
-
-  if (existingRelation) {
-    throw new Error("Relationship already exists.");
-  }
-
-  return await Family.create({
-    patientId: Math.min(patientId, secondPatientId),
-    secondPatientId: Math.max(patientId, secondPatientId)
-  });
-}
-
-
-
-async function getFamilyByPatientId(patientId) {
-  const familyRelations = await Family.findAll({
-    where: {
-      [Op.or]: [
-        { patientId },
-        { secondPatientId: patientId }
-      ]
-    },
-    include: [
-      {
-        model: User,
-        as: 'firstPatient'
-      },
-      {
-        model: User,
-        as: 'secondPatient',
+      if (!user) {
+        throw new Error('User not found');
       }
-    ]
-  });
 
-  const relatedPatients = familyRelations.map(rel => {
-    // console.log(rel.toJSON());
-    console.log(patientId);
-    console.log(rel.firstPatient.id);
-    console.log(rel.secondPatient.id);
-    // Always return the patient that is NOT the input patientId
-    if (parseInt(rel.firstPatient.id) === parseInt(patientId)) {
-      console.log(`1 Input patient ${patientId} is first patient, returning second patient:`, rel.secondPatient.id);
-      console.log(rel.secondPatient.toJSON());
-      return rel.secondPatient;
-    } else if(parseInt(rel.secondPatient.id) === parseInt(patientId)) {
-      console.log(`2 Input patient ${patientId} is second patient, returning first patient:`, rel.firstPatient.id);
-      console.log(rel.firstPatient.toJSON());
-      return rel.firstPatient;
-
+      return user.familyMembers;
+    } catch (error) {
+      console.error('Error in getFamilyByPatientId:', error);
+      throw error;
     }
-  });
+  },
+  
 
-  console.log(`Returning ${relatedPatients.length} related patients for patient ${patientId}`);
-  return relatedPatients;
-}
+  // Add a family member
+  addFamilyMember: async (userId, familyMemberId) => {
+    try {
+      if (userId === familyMemberId) {
+        throw new Error("A user cannot be related to themselves");
+      }
 
+      const user = await User.findByPk(userId);
+      const familyMember = await User.findByPk(familyMemberId);
 
+      if (!user || !familyMember) {
+        throw new Error('User or family member not found');
+      }
 
-async function removeFamilyRelation(patientId, secondPatientId) {
-  if (patientId === secondPatientId) {
-    throw new Error("A patient cannot be related to themselves.");
-  }
-
-  const deletedRows = await Family.destroy({
-    where: {
-      [Op.or]: [
-        { patientId, secondPatientId },
-        { patientId: secondPatientId, secondPatientId: patientId }
-      ]
+      // Add the relationship in both directions
+      await user.addFamilyMember(familyMember);
+      
+      return await familyService.getFamilyByPatientId(userId);
+    } catch (error) {
+      console.error('Error in addFamilyMember:', error);
+      throw error;
     }
-  });
+  },
 
-  if (deletedRows === 0) {
-    throw new Error("Relationship not found.");
+  // Remove a family member
+  removeFamilyMember: async (userId, familyMemberId) => {
+    try {
+      if (userId === familyMemberId) {
+        throw new Error("A user cannot be related to themselves");
+      }
+
+      const user = await User.findByPk(userId);
+      const familyMember = await User.findByPk(familyMemberId);
+
+      if (!user || !familyMember) {
+        throw new Error('User or family member not found');
+      }
+
+      // Remove the relationship in both directions
+      await user.removeFamilyMember(familyMember);
+      
+      return await familyService.getFamilyByPatientId(userId);
+    } catch (error) {
+      console.error('Error in removeFamilyMember:', error);
+      throw error;
+    }
   }
-
-  console.log(`Deleted ${deletedRows} relationship(s).`);
-}
-
-module.exports = {
-  createFamilyRelation,
-  getFamilyByPatientId,
-  removeFamilyRelation,
 };
+
+module.exports = familyService;
 
 

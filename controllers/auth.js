@@ -273,6 +273,7 @@ exports.requestPasswordReset = async (req, res, next) => {
         // Send the reset email
         await mailService.sendPasswordResetEmail(user.id, 'resetPassword', user.email, resetToken.token);
 
+        console.log('Password reset email sent.');
         return res.status(200).json({
             message: 'Password reset email sent.'
         });

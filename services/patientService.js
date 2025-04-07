@@ -45,6 +45,7 @@ class PatientService {
         where: { id: patientId },
         include: [{
           model: User,
+          as: 'user',
           attributes: ['name', 'email', 'phoneNumber', 'profile_picture']
         }]
       });
@@ -93,6 +94,7 @@ class PatientService {
       const updatedPatient = await Patient.findOne({
         where: { id: patientId },
         include: [{
+          as: 'user',
           model: User,
           attributes: ['name', 'email', 'phoneNumber', 'profile_picture']
         }]

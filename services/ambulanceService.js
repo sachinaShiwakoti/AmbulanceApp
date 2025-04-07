@@ -7,7 +7,7 @@ const getAvailableAmbulances = async (driverIds) => {
             driver_id: { [Op.in]: driverIds },
             availability_status: "Available"
         },
-        include: [{ model: User, as: "driver", attributes: ["id", "name", "email", "phoneNumber"] }]
+        include: [{ model: User, as: "ambulanceDriver", attributes: ["id", "name", "email", "phoneNumber"] }]
     });
     // return json object
     return ambulances.map(ambulance => ({
