@@ -63,5 +63,5 @@ module.exports = {
   Hospital,
   HospitalStaff,
   Patient,
-  Trip
+  Trip,
 };
