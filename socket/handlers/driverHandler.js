@@ -20,9 +20,9 @@ const handleDriverLogin = async (socket, driver_id) => {
             { availability_status: 'Available' },
             { where: { driver_id } }
         );
-        
+
         console.log(`Driver ${driver_id} logged in and connected with socket ${socket.id}`);
-        
+
         // Emit login success
         socket.emit("login_success", {
             message: "Successfully logged in as driver",
@@ -58,7 +58,7 @@ const handleDriverLocationUpdate = async (socket, data) => {
     try {
         const { driver_id, latitude, longitude } = data;
         console.log("Received driver location update:", data);
-        
+
         if (!driver_id || !latitude || !longitude) {
             console.log("⚠️ Invalid location data received");
             return;
@@ -66,14 +66,14 @@ const handleDriverLocationUpdate = async (socket, data) => {
 
         // Update location in database
         await ambulanceService.setAmbulanceLocation(driver_id, latitude, longitude);
-        
+
         // Get driver details
         const driver = await userService.getUser(driver_id);
         const ambulance = await Ambulance.findOne({ where: { driver_id } });
-        
+
         // Update location in memory
-        socketService.updateAmbulanceLocation(driver_id, { 
-            latitude, 
+        socketService.updateAmbulanceLocation(driver_id, {
+            latitude,
             longitude,
             driver_name: driver.name,
             vehicle_number: ambulance?.vehicle_number || 'N/A',
@@ -135,17 +135,17 @@ const handleAcceptTrip = async (socket, { requestId, driverId }) => {
         console.log(`✅ Driver ${driverId} accepted the request for ${requestId}.`);
 
         const request = await AmbulanceRequest.findOne({ where: { id: requestId } });
-        if(!request){
+        if (!request) {
             console.log("⚠️ Request not found for this request.", requestId);
             return;
         }
-        const driver = await User.findOne({ where: { id: driverId }        });
-        if(!driver){
+        const driver = await User.findOne({ where: { id: driverId } });
+        if (!driver) {
             console.log("⚠️ Driver not found for this request.", driverId);
             return;
         }
         const nearestHospital = await getNearestHospital(request.pickup_location_lat, request.pickup_location_long);
-        if(!nearestHospital){
+        if (!nearestHospital) {
             console.log("⚠️ Nearest hospital not found for this request.", requestId);
             return;
         }
@@ -154,14 +154,16 @@ const handleAcceptTrip = async (socket, { requestId, driverId }) => {
             console.log("⚠️ Ambulance not found for this driver.", driverId);
             return;
         }
-        const patient = await User.findOne({ where: { id: request.patient_id },
-            include: [{ model: Patient, as: 'patientProfile' }] });
-        if(!patient){
+        const patient = await User.findOne({
+            where: { id: request.patient_id },
+            include: [{ model: Patient, as: 'patientProfile' }]
+        });
+        if (!patient) {
             console.log("⚠️ Patient not found for this request.", requestId);
             return;
         }
-        await request.update({ status: 'Accepted', driver_id: driverId, hospital_id: nearestHospital.hospital.id, ambulance_id: ambulance.id});
-       
+        await request.update({ status: 'Accepted', driver_id: driverId, hospital_id: nearestHospital.hospital.id, ambulance_id: ambulance.id });
+
         console.log("Request Updated:", request);
         if (socketService.getActiveTrip(driverId)) {
             console.log("⚠️ Driver already has an active trip.");
@@ -197,11 +199,13 @@ const handleAcceptTrip = async (socket, { requestId, driverId }) => {
             end_lat: nearestHospital.hospital.lat_lng.split(',')[0],
             end_long: nearestHospital.hospital.lat_lng.split(',')[1],
             hospital_phone: nearestHospital.phone
-            
+
 
         };
 
         const patientSocketId = socketService.getPatientSocketId(request.patient_id);
+        console.log("Patient Socket ID:", patientSocketId);
+        console.log("Trip Accepted Data:", tripAcceptedData);
         socket.to(patientSocketId).emit("trip_accepted", tripAcceptedData);
         socket.emit("trip_accepted", {
             ...tripAcceptedData,
@@ -209,7 +213,7 @@ const handleAcceptTrip = async (socket, { requestId, driverId }) => {
         });
         socket.emit("trip_accepted", {
             ...tripAcceptedData,
-            
+
             message: "Trip accepted successfully"
         });
 
@@ -233,18 +237,19 @@ const handleAcceptTrip = async (socket, { requestId, driverId }) => {
 
 const handleStartTrip = async (socket, { request_id }) => {
     try {
-        const request = await AmbulanceRequest.findOne({ where: { id: request_id } ,
+        const request = await AmbulanceRequest.findOne({
+            where: { id: request_id },
             include: [{ model: Hospital, as: 'destinationHospital' }]
         }
 
 
         );
-        if(!request){
+        if (!request) {
             console.log("⚠️ Request not found for this request.", request_id);
             return;
         }
         const trip = await Trip.findOne({ where: { request_id: request_id } });
-        if(!trip){
+        if (!trip) {
             console.log("⚠️ Trip not found for this request.", request_id);
             return;
         }
@@ -253,14 +258,14 @@ const handleStartTrip = async (socket, { request_id }) => {
         console.log("Trip Started:", trip);
         console.log("Patient Socket ID:", patientSocketId);
         socket.to(patientSocketId).emit("trip_started", {
-            tripDetails: {...trip, hospital_name: request.destinationHospital.name, hospital_phone: request.destinationHospital.phone},
+            tripDetails: { ...trip, hospital_name: request.destinationHospital.name, hospital_phone: request.destinationHospital.phone },
             message: "Your ambulance has picked you up!"
         });
         socket.emit("trip_started_response", {
             // tripDetails: {...trip, hospital_name: request.destinationHospital.name, hospital_phone: request.destinationHospital.phone},
             message: "Trip started successfully"
         });
-        
+
     } catch (error) {
         console.error("Error starting trip:", error);
     }
@@ -283,20 +288,20 @@ const handleCompleteTrip = async (socket, data) => {
     try {
         console.log("=== Complete Trip Flow ===");
         console.log("Request ID:", data.request_id);
-        
+
         const trip = await Trip.findOne({ where: { request_id: data.request_id } });
         if (!trip) {
             console.log("⚠️ Trip not found for this request.", data.request_id);
             return;
         }
-        
+
         await trip.update({ status: 'Completed' });
         const request = await AmbulanceRequest.findOne({ where: { id: data.request_id } });
 
         const ambulance = await Ambulance.findOne({ where: { id: request.ambulance_id } });
         await ambulance.update({ availability_status: 'Available' });
         console.log(`Completed trip ${trip.id}`);
-        
+
         // Notify the patient
         const patientSocketId = socketService.getPatientSocketId(request.patient_id);
         console.log("Patient Socket ID:", patientSocketId);
