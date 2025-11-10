@@ -40,8 +40,12 @@ const handleRequestAmbulance = async (socket, data) => {
             await existingRequest.update({ status: 'Cancelled' });
             // make the driver on that request available
             await Ambulance.update({ availability_status: 'Available' }, { where: { driver_id: existingRequest.driver_id } });
-            // delete the trip on that request
-            await Trip.destroy({ where: { request_id: existingRequest.id } });
+            // mark the trip on that request as cancelled instead of deleting it
+            // preserve completed trips and historical data
+            await Trip.update(
+                { status: 'Cancelled' },
+                { where: { request_id: existingRequest.id, status: { [Op.notIn]: ['Completed'] } } }
+            );
             await existingRequest.save();
             // create new request
             await createNewRequest(socket, data);

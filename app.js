@@ -16,7 +16,7 @@ const ambulanceRoutes = require('./routes/ambulance');
 const tripRoutes = require('./routes/trip');
 const hospitalRoutes = require('./routes/hospital');
 const dashboardRoutes = require('./routes/dashboard');
-const familyRoutes = require('./routes/family');    
+const familyRoutes = require('./routes/family');
 const patientRoutes = require('./routes/patient');
 const driverRoutes = require('./routes/driver');
 const reportRoutes = require('./routes/report');
@@ -49,7 +49,7 @@ const cors = require('cors');
 const allowedOrigins = ['http://localhost:5174', 'http://localhost:5173'];
 
 app.use(cors({
-    origin: function(origin, callback) {
+    origin: function (origin, callback) {
         if (!origin || allowedOrigins.includes(origin)) {
             callback(null, true);
         } else {
@@ -59,8 +59,8 @@ app.use(cors({
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: [
-        'Content-Type', 
-        'Authorization', 
+        'Content-Type',
+        'Authorization',
         'X-Requested-With',
         'Accept',
         'Origin',
@@ -133,7 +133,7 @@ app.use('/patient', patientRoutes);
 app.use('/driver', driverRoutes);
 app.use('/reports', reportRoutes);
 
-sequelize.sync()
+sequelize.sync({ alter: true })
     .then(() => {
         server.listen(8000, () => {
             console.log('Server is running on port 8000');

@@ -6,6 +6,7 @@ const { validationResult } = require('express-validator');
 
 const User = require('../models/user');
 const Patient = require('../models/patient');
+const Driver = require('../models/driver');
 
 const userService = require('../services/userService');
 const passwordResetTokenService = require('../services/passwordResetTokenService');
@@ -13,7 +14,7 @@ const mailService = require('../services/mailService');
 const handleSequelizeError = require('../utils/handleSequelizeError');
 const { HTTP401Error, HTTP400Error, HTTP500Error } = require('../errors/httpErrors');
 
-// SIGNUP - Creates a new User and Patient (only patients can sign up)
+// SIGNUP - Creates a new User and Patient or Driver based on license_number presence
 const crypto = require('crypto');
 
 exports.signup = async (req, res, next) => {
@@ -26,6 +27,7 @@ exports.signup = async (req, res, next) => {
         phoneNumber,
         medical_history,
         preferred_language,
+        license_number
     } = req.body;
 
     let transaction;
@@ -68,18 +70,37 @@ exports.signup = async (req, res, next) => {
             refreshToken // Store refresh token in the database
         }, { transaction });
 
-        // Create patient record using the same user id
-        const patient = await Patient.create({
-            id: user.id,
-            medical_history,
-            preferred_language: preferred_language || 'en'
-        }, { transaction });
+        let roleSpecificRecord;
+
+        // Create driver or patient based on license number presence
+        if (license_number) {
+            // Check if license number already exists
+            const existingDriver = await Driver.findOne({ where: { license_number } });
+            if (existingDriver) {
+                await transaction.rollback();
+                return res.status(400).json({ message: "Driver with this license number already exists!" });
+            }
+
+            // Create driver record
+            roleSpecificRecord = await Driver.create({
+                id: user.id,
+                license_number
+            }, { transaction });
+        } else {
+            // Create patient record
+            roleSpecificRecord = await Patient.create({
+                id: user.id,
+                medical_history,
+                preferred_language: preferred_language || 'en'
+            }, { transaction });
+        }
 
         // Commit transaction
         await transaction.commit();
 
-        return res.status(201).json({
-            message: "User and Patient created successfully!",
+        const responseMessage = license_number ? "User and Driver created successfully!" : "User and Patient created successfully!";
+        const responseData = {
+            message: responseMessage,
             user: {
                 id: user.id,
                 email: user.email,
@@ -90,7 +111,21 @@ exports.signup = async (req, res, next) => {
             },
             accessToken,  // Send access token in response
             refreshToken  // Send refresh token in response (store securely)
-        });
+        };
+
+        // Add role-specific data to response
+        if (license_number) {
+            responseData.driver = {
+                license_number: roleSpecificRecord.license_number
+            };
+        } else {
+            responseData.patient = {
+                medical_history: roleSpecificRecord.medical_history,
+                preferred_language: roleSpecificRecord.preferred_language
+            };
+        }
+
+        return res.status(201).json(responseData);
     } catch (error) {
         if (transaction) await transaction.rollback();
         console.error(error);
@@ -319,7 +354,7 @@ exports.logout = async (req, res) => {
             sameSite: 'Lax',
             path: '/'
         });
-        
+
         res.clearCookie('refreshToken', {
             httpOnly: true,
             secure: false,

@@ -24,6 +24,11 @@ const getAvailableAmbulances = async (driverIds) => {
 };
 const getAmbulanceLocation = async (ambulanceId) => {
     const ambulance = await Ambulance.findByPk(ambulanceId);
+
+    if (!ambulance) {
+        throw new Error(`No ambulance found with id: ${ambulanceId}`);
+    }
+
     return {
         id: ambulance.id,
         last_location_lat: ambulance.last_location_lat,
@@ -33,6 +38,11 @@ const getAmbulanceLocation = async (ambulanceId) => {
 
 const setAmbulanceLocation = async (driver_id, latitude, longitude) => {
     const ambulance = await Ambulance.findOne({ where: { driver_id } });
+
+    if (!ambulance) {
+        throw new Error(`No ambulance found for driver_id: ${driver_id}`);
+    }
+
     ambulance.last_location_lat = latitude;
     ambulance.last_location_long = longitude;
     await ambulance.save();
